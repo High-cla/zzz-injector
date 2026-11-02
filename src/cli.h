@@ -21,6 +21,7 @@ struct Options {
     bool watch = true;
     bool noPause = false;
     bool noElevate = false;  // 测试用：不触发 UAC，保证退出码来自真正的执行者
+    bool noDefaultPatch = false;  // 关闭针对已知 payload 的内置兼容补丁
     bool relaunched = false;
 };
 

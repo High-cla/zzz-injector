@@ -4,7 +4,7 @@
 
 - 一键程序：`D:\git\zzz\ZZZ-Cheat.exe` + 同目录 `Cheat.dll`(md5 e9f64919cfa84831777e82f5a61b06ef)
 - 有效组合：`--watch --wait 180000 --wait-module dxgi.dll`（默认值即此）
-- 实测：主菜单出菜单、进大厅不被踢
+- 实测：进大厅停留两分钟不崩（2026-11-03，`--patch Cheat.dll@0x87eeb=9090`；现已是内置默认）
 - 无效路线（已归档 attic/）：winhttp/version 代理劫持（11008 / 被终止）、manual map（0x80000004）、PEB 摘链（进大厅被终止）
 
 ## 关键事实
@@ -65,6 +65,17 @@ tools\lint.bat                                                  # [ok] lint clea
 - 修复：新增 `src/module_query.*` 三通道降级（toolhelp → psapi → peb）；`findLoadedModule` 改走它，注入侧零改动。
 - 等待逻辑：首次成功/失败都写日志；超时打印模块清单；目标退出立即返回并重新监听。
 - 自检：`ZZZ_MODULE_CHANNEL=psapi|peb` 两种实现都能在 test_host 上解析到同一 kernel32.dll 基址。
+
+## payload 崩溃根因（2026-11-03 定案）
+
+- 崩溃点：`GameAssembly.dll+0x1D2BE96A`，`mov rax,[rsi+0x10]` 且 `RSI=0`；两次转储同偏移、寄存器同构。
+- 确定性调用链（每帧都验证了直接 `call rel32` 与 16 字节磁盘/转储比对）：
+  `Cheat.dll!0x87eed` → `0x1F833D60` → `0x1FE34C30` → `0x81AD980` → `0xC720660` → `0x1D1ABCE0` → `0x1C8B55E0` → `0x1D2BE920`(崩溃)。
+- 根因：payload 用**硬编码偏移**调用游戏函数（`add rax,0x1E2503F0` / `0x1C8B1820` / `0x1FC81440` / `0x1F833D60`），偏移表与游戏版本强耦合。
+  明文参考实现（pipsi 0.6.4）同样的写法里 `0x1C8B1820`、`0x1FC81440` 存在，但 `0x1F833D60`、`0x1E2503F0` 不存在 —— 证实偏移随版本变化。
+- payload 加壳不可静态修：`.text/.rdata/.data/.pdata/.detourc` 的 rawSize 全为 0，真实数据在 `.HSp`（14,425,088 B，熵 7.72，自定义壳）。
+- 修复：注入后用 `--patch` 把 `0x87eeb` 的 `ff d0`（call rax）改成 `90 90`，只跳过这一次错位调用。实测进大厅稳定。
+- 取证能力：`--snapshot` 注入后立即抓 payload 运行时映像（376 块 / 24 MB 全成功），用于离线反汇编。
 
 ## 仍未闭合
 

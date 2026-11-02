@@ -32,6 +32,9 @@ ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 | `--poll <ms>` | 等进程出现的轮询间隔（默认 20；3 秒后退避到 100） |
 | `--metrics <path>` | 把本次运行的阶段耗时追加成一行 JSON（基准测量用） |
 | `--no-elevate` | 不自动申请管理员权限（测试用） |
+| `--patch <模块@rva=hex>` | 注入成功后按 RVA 写字节（修正 payload 硬编码偏移） |
+| `--no-patch` | 关闭针对已知 payload 的内置兼容补丁 |
+| `--snapshot <path>` | 注入成功后把 payload 运行时映像写成文件（离线分析用） |
 | `--help` | 帮助（退出码 0） |
 
 退出码：`0` 成功，`1` 运行失败，`2` 参数错误。
@@ -46,6 +49,7 @@ ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 | 不摘 PEB 链表、不 manual map | 实测摘链版本进大厅被终止，直接注入则正常 —— 摘链本身成了新的可疑点 |
 | 只注入一次 | 反作弊在进程起来后很快上锁，第二次 CreateRemoteThread 会被拒；失败即放弃 |
 | 必须管理员 | OpenProcess 需要 VM_OPERATION / VM_WRITE / CREATE_THREAD |
+| 内置兼容补丁 | 旧 14 MB payload 的偏移表按游戏版本硬编码；实测 `0x1F833D60` 在 3.3.0 上语义不符，注入后跳过该次调用（`call rax`→`nop nop`）大厅即稳定 |
 
 ## 代码结构（分层模块化单体）
 

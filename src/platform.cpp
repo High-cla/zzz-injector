@@ -22,6 +22,13 @@ std::wstring fileNameOf(const std::wstring& path) {
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
+bool fileSizeOf(const std::wstring& path, unsigned long long& size) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) == FALSE) return false;
+    size = (static_cast<unsigned long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    return true;
+}
+
 bool findLoadedModule(DWORD pid, const std::wstring& moduleName, ULONG_PTR& baseAddress) {
     // 三条通道自动降级：Toolhelp 常被反作弊拒，PSAPI / PEB 仍可能通。
     const ModuleProbe probe = probeModules(pid);

@@ -12,6 +12,7 @@ bool isTarget32Bit(HANDLE process, bool& is32Bit);
 
 // ---- 文件 ----
 bool fileExists(const std::wstring& path);
+bool fileSizeOf(const std::wstring& path, unsigned long long& size);
 bool readImageMachine(const std::wstring& path, WORD& machine);
 std::wstring executableDirectory();
 std::wstring joinPath(const std::wstring& directory, const wchar_t* name);
