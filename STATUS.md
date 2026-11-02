@@ -11,23 +11,42 @@
 
 - 注入窗口 = dxgi.dll 加载后到首个 swapchain 创建前（约 100~200 ms），轮询 10 ms
 - VirtualAllocEx 常被反作弊拒；section 回退需 CommitSize=0 + ViewShare(1)
-- 官方 Launcher.exe 只做 LoadLibrary 注入，不摘链、不 manual map（反汇编 0 处 PEB 访问）
+- 官方 Launcher.exe 只做 LoadLibrary 注入，不摘链、不 manual map（反汇编 0 处 PEB 访问，属有限扫描）
 - 反作弊终止进程时事件日志异常码为 0x00000000、模块 unknown、偏移 0、无 dump
 
-## 本轮代码审查修复
+## 架构（分层模块化单体，2026-11-03 落地）
 
-| 级别 | 修复 | 位置 |
+```
+injector.cpp（入口）→ app（编排）→ injection（注入）→ remote_region / platform
+                       ↘ cli（参数契约） logging（会话日志） diagnostics（诊断）
+```
+
+- 编译单元 9 个：injector / app / injection / remote_region / cli / logging / platform / diagnostics / common
+- 应用层不持有原生句柄；参数表、帮助文本、校验同一份 `kOptions` 表
+- 部署仍是单 EXE（+ 外部 payload DLL），无服务、无 IPC
+
+## 本轮修复（对照架构评估的近期项）
+
+| 问题 | 修复 | 验证 |
 |---|---|---|
-| P0 | 去掉 manual map 自动回退（消除双份加载自崩） | injector.cpp injectOnce |
-| P0 | UAC 重启原样转交参数 + --relaunched 防循环 | injector.cpp relaunchElevated/commandTail |
-| P1 | section/句柄 RAII（RemotePath、UniqueHandle、RemoteRegionScope） | injector.cpp / remote_region.* / common.* |
-| P1 | 轮询分级 20 ms 等进程、10 ms 等模块 | injector.cpp waitForModule/runWatchMode |
-| P1 | 日志时间戳 + 落盘 %TEMP%\zzz-cheat.log | common.cpp |
-| P1 | 死代码归档 attic/（proxy 633 行、manual_map 431 行、unlink_helper） | attic/ |
-| P2 | 具名常量、wmain 拆分（runWatchMode/runSpawnMode/runSingleShot）、构建脚本去硬编码、.clang-format、git、冒烟脚本 | 全局 |
+| 冒烟 `taskkill /IM` 误杀用户同名进程 | 新增 `tools/test_host.cpp` 自有宿主，脚本只 `taskkill /PID` 本次实例 | 脚本内无 `/IM` |
+| 冒烟假通过（UAC 父进程 rc=0） | 新增 `--no-elevate`；判定要求注入器 rc=0 **且** 宿主自报 `loaded` | 失败路径 rc=1 不被当成通过 |
+| README 写 `--watch` 但解析器不接受 | 表驱动解析，`kOptions` 为唯一来源；支持 `--watch/--no-watch` | `--help` rc=0、未知参数 rc=2、`--wait 12abc` rc=2 |
+| 日志被父子实例互相截断 | 每次运行 `zzz-cheat-<时间>-<PID>.log`，启动即打印会话 ID | 日志路径含 PID |
+| 主入口职责集中 | 拆为 cli/app/injection/diagnostics/platform/logging | clang-tidy 0 告警 |
+| 无静态分析 | `.clang-tidy` + `tools/lint.bat` + `.github/workflows/ci.yml` | clang-tidy 9 个源文件 0 告警 |
+| 旧构建入口指向已归档目录 | `build_proxy.bat` 移入 attic/；build.bat 用显式模块清单 | build.bat 构建三产物 |
 
-## 验证
+## 构建与验证命令
 
-- `tools/smoke.bat` → `[ok] smoke pass`（注入 notepad 的 test_payload.dll）
-- `ZZZ-Cheat.exe --relaunched --help` → 正常输出、rc=2、日志落盘
-- 实机回归：待用户复测（注入时机未变，风险低）
+```
+MSYS_NO_PATHCONV=1 cmd.exe /c 'D:\git\zzz-injector\build.bat'   # [ok] build\injector.exe ...
+MSYS_NO_PATHCONV=1 cmd.exe /c 'D:\git\zzz-injector\tools\smoke.bat'  # [ok] smoke pass
+tools\lint.bat                                                  # [ok] lint clean
+```
+
+## 仍未闭合
+
+- 实机回归：注入时机未变，但当前构建尚未在游戏里复测（需用户执行）
+- 性能未测量：阶段耗时/CPU/P95 需要样本后再谈优化
+- 兼容矩阵（系统版本 / 目标版本）未定义

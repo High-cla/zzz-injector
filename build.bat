@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal enabledelayedexpansion
 set "ROOT=%~dp0"
 
 if defined VCVARS goto use_var
@@ -26,11 +26,23 @@ echo [x] MSVC not found. Set VCVARS=full\path\vcvars64.bat or install VS Build T
 exit /b 1
 
 :check
+set "APP=injector cli logging platform diagnostics injection remote_region app common"
+set "CFLAGS=/nologo /std:c++17 /EHsc /O2 /MT /W4 /utf-8 /DUNICODE /D_UNICODE"
+set "LIBS=kernel32.lib user32.lib advapi32.lib shell32.lib"
+
 if not exist "%ROOT%build" mkdir "%ROOT%build"
 pushd "%ROOT%build"
-cl /nologo /std:c++17 /EHsc /O2 /MT /W4 /utf-8 /DUNICODE /D_UNICODE ..\src\injector.cpp ..\src\common.cpp ..\src\remote_region.cpp /Fe:injector.exe /link /SUBSYSTEM:CONSOLE kernel32.lib user32.lib advapi32.lib shell32.lib
+
+set "SRCS="
+for %%m in (%APP%) do set "SRCS=!SRCS! ..\src\%%m.cpp"
+cl %CFLAGS% !SRCS! /Fe:injector.exe /link /SUBSYSTEM:CONSOLE %LIBS%
 if errorlevel 1 (popd & exit /b 1)
-cl /nologo /std:c++17 /EHsc /O2 /MT /W4 /utf-8 /DUNICODE /D_UNICODE /LD ..\src\test_payload.cpp /Fe:test_payload.dll /link kernel32.lib
+
+cl %CFLAGS% /LD ..\src\test_payload.cpp /Fe:test_payload.dll /link kernel32.lib
 if errorlevel 1 (popd & exit /b 1)
+
+cl %CFLAGS% ..\tools\test_host.cpp /Fe:test_host.exe /link /SUBSYSTEM:CONSOLE kernel32.lib
+if errorlevel 1 (popd & exit /b 1)
+
 popd
-echo [ok] build\injector.exe build\test_payload.dll
+echo [ok] build\injector.exe build\test_payload.dll build\test_host.exe

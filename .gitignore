@@ -1,3 +1,6 @@
 build/
 *.obj
 *.exe.bak
+*.log
+*.tmp
+smoke.out

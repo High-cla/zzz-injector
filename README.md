@@ -1,12 +1,14 @@
 # ZZZ 一键注入器
 
+把同目录的 payload DLL 注入目标进程（默认 `ZenlessZoneZero.exe`），在它加载 `dxgi.dll` 之后、首个 swapchain 建立之前完成。
+
 ## 用法
 
 1. 双击 `D:\git\zzz\ZZZ-Cheat.exe`（UAC 允许；参数会原样转交给提权后的实例）
 2. 启动游戏（顺序无所谓，注入器先等进程）
 3. 日志出现 `[+] Injection successful.` 后回游戏按 `Insert` 开菜单
 
-日志：控制台 + `%TEMP%\zzz-cheat.log`（每行带 `[+ 1234 ms]` 相对时间戳，便于算注入延迟）
+日志：控制台 + `%TEMP%\zzz-cheat-<时间>-<PID>.log`（每次运行一个文件，行首带 `[+ N ms]` 相对时间戳）
 
 ## 一键模式等于
 
@@ -14,27 +16,63 @@
 ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 ```
 
+## 参数
+
+| 参数 | 说明 |
+|---|---|
+| `--process <name>` | 目标进程（默认 ZenlessZoneZero.exe） |
+| `--dll <path>` | payload（默认同目录 Cheat.dll） |
+| `--wait <ms>` | 等待上限（默认 180000，必须是正整数） |
+| `--wait-module <dll>` | 等该模块加载后注入（默认 dxgi.dll；`none` 关闭） |
+| `--watch` / `--no-watch` | 监听进程出现（默认开）/ 只注入已在运行的进程 |
+| `--spawn <exe>` | 挂起启动目标，注入后放行（排障用） |
+| `--spawn-args <args>` / `--spawn-dir <dir>` | 配合 `--spawn` |
+| `--no-pause` | 结束不停顿（脚本用） |
+| `--no-elevate` | 不自动申请管理员权限（测试用） |
+| `--help` | 帮助（退出码 0） |
+
+退出码：`0` 成功，`1` 运行失败，`2` 参数错误。
+
 ## 原理（每条都是实测逼出来的）
 
 | 设计 | 原因 |
 |---|---|
 | 远程线程 `LoadLibraryW` | payload 加壳（真实代码在 .HSp），自解包依赖真实加载器语义；manual map 实测 DllMain 返回 0x80000004 并崩宿主 |
 | 等 `dxgi.dll` 加载后注入 | 菜单靠 hook `CreateDXGIFactory1`；太早 hook 找不到目标（注入成功但没菜单），太晚 swapchain 已建（同样没菜单） |
-| `VirtualAllocEx` 优先，section 映射回退 | 前者匿名内存无文件来源；后者会在目标 VAD 留下指向 Cheat.dll 的文件视图，是最刺眼的注入痕迹 |
+| `VirtualAllocEx` 优先，section 映射回退 | 前者匿名内存无文件来源；后者会在目标 VAD 留下指向 Cheat.dll 的文件视图 |
 | 不摘 PEB 链表、不 manual map | 实测摘链版本进大厅被终止，直接注入则正常 —— 摘链本身成了新的可疑点 |
-| 只注入一次、HTTP 无重试 | 反作弊在进程起来后很快上锁，第二次 CreateRemoteThread 会被拒；失败即放弃 |
+| 只注入一次 | 反作弊在进程起来后很快上锁，第二次 CreateRemoteThread 会被拒；失败即放弃 |
 | 必须管理员 | OpenProcess 需要 VM_OPERATION / VM_WRITE / CREATE_THREAD |
 
-## 选项
+## 代码结构（分层模块化单体）
 
-| 参数 | 说明 |
-|---|---|
-| `--process <名>` | 目标进程（默认 ZenlessZoneZero.exe） |
-| `--dll <路径>` | payload（默认同目录 Cheat.dll） |
-| `--wait <ms>` | 等待上限（默认 180000） |
-| `--wait-module <dll>` | 等该模块加载后注入（默认 dxgi.dll；`none` 关闭） |
-| `--spawn <exe>` | 挂起启动目标，注入后放行（排障用） |
-| `--no-pause` | 结束不停顿（脚本用） |
+```
+src/injector.cpp     入口：会话日志 → 解析参数 → 提权 → payload 预检 → 分派模式
+src/cli.*            参数契约：默认值 / 帮助文本 / 表驱动解析（唯一来源）
+src/app.*            运行编排：watch / spawn / 单次注入
+src/injection.*      注入实现：远程内存 + LoadLibraryW，单次语义
+src/remote_region.*  NtCreateSection 回退路径 + 作用域守卫
+src/diagnostics.*    目标进程诊断（只写日志，不参与决策）
+src/platform.*       Win32 查询 / 文件 / 权限 / 命令行
+src/logging.*        按会话独立的日志（控制台 + 文件）
+src/common.*         RAII 句柄
+tools/test_host.cpp  冒烟测试宿主（自带 PID/结果文件，不按进程名杀进程）
+tools/smoke.bat      冒烟：注入测试宿主并核对宿主自报结果
+tools/lint.bat       clang-tidy（配置见 .clang-tidy）
+attic/               已废弃路线（winhttp 代理、manual map、helper、分析脚本）
+```
+
+依赖方向：`injector → app → injection → remote_region/platform`，`cli/logging/platform` 为叶子。应用层不持有原生句柄。
+
+## 构建与验证
+
+```
+build.bat        # 自动找 vcvars：VCVARS → D:\BuildTools → VS2022；产物 build\{injector.exe,test_payload.dll,test_host.exe}
+tools\smoke.bat  # 冒烟：必须输出 [ok] smoke pass
+tools\lint.bat   # clang-tidy
+```
+
+冒烟判定规则：注入器返回 0 **且** 测试宿主自报 `loaded`，两者缺一即失败；脚本只 `taskkill /PID` 自己启动的实例。
 
 ## 排障
 
@@ -44,16 +82,4 @@ ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 | 注入成功但没菜单 | 时机不对：检查日志里是在 dxgi 加载之后注入 |
 | 日志出现「VirtualAllocEx 被拒，改用 section 映射」 | 正常回退，不影响结果 |
 | 进大厅被踢 | 说明用了摘链/helper 路线，确认没有多余组件 |
-
-## 目录
-
-```
-src/injector.cpp      主程序（参数 / 提权 / 诊断 / 注入 / 三种模式）
-src/common.h|cpp      日志（时间戳+落盘）、Win32 辅助、RAII 句柄
-src/remote_region.*   NtCreateSection 回退路径 + 作用域守卫
-src/test_payload.cpp  冒烟用无害 DLL
-tools/smoke.bat       冒烟：注入 notepad 验证链路
-attic/                已废弃路线（winhttp 代理、manual map、helper、分析脚本）
-```
-
-构建：`build.bat`（自动找 vcvars：VCVARS 环境变量 → D:\BuildTools → VS2022），`tools\smoke.bat` 冒烟。
+| 退出码 2 | 参数写错（未知参数 / --wait 非正整数 / 缺取值） |

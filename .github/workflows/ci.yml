@@ -1,0 +1,31 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 配置 MSVC 环境
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: 构建
+        shell: cmd
+        run: build.bat
+
+      - name: 冒烟（自有测试宿主）
+        shell: cmd
+        run: tools\smoke.bat
+
+      - name: 静态分析
+        shell: cmd
+        run: |
+          choco install llvm --no-progress -y >nul
+          tools\lint.bat

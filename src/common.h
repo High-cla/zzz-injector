@@ -1,18 +1,7 @@
 #pragma once
 #include <windows.h>
-#include <string>
 
-// ---- 日志：带相对时间戳（毫秒），同时落盘到 %TEMP%\zzz-cheat.log ----
-void logInit(const wchar_t* logFileName);
-void logLine(const wchar_t* format, ...);
-std::wstring logFilePath();
-
-// ---- Win32 辅助 ----
-std::wstring win32ErrorText(DWORD code);
-std::wstring fileNameOf(const std::wstring& path);
-bool findLoadedModule(DWORD pid, const std::wstring& moduleName, ULONG_PTR& baseAddress);
-
-// ---- RAII 句柄：唯一所有者语义，析构即关闭 ----
+// RAII 句柄：唯一所有者语义，析构即关闭。
 class UniqueHandle {
 public:
     UniqueHandle() = default;
