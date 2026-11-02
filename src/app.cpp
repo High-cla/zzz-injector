@@ -96,7 +96,7 @@ int runWatchMode(const std::wstring& dllPath, const Options& options) {
         const ModuleWait outcome = waitForModule(pid, options.waitModule, remaining, options.modulePollMs);
         if (outcome == ModuleWait::Ready) {
             metrics::mark("module_ready");
-            return injectOnce(pid, dllPath, true) ? 0 : 1;
+            return injectOnce(pid, dllPath, true, options.snapshotPath) ? 0 : 1;
         }
         if (outcome == ModuleWait::TargetExited && options.targetPid == 0) {
             // 常见：先起的是引导进程，它退出后再拉起真正的游戏进程，继续监听新的 PID。
@@ -129,7 +129,7 @@ int runSpawnMode(const std::wstring& dllPath, const Options& options) {
     UniqueHandle process(processInfo.hProcess);
     UniqueHandle thread(processInfo.hThread);
     logLine(L"[*] 已创建挂起进程 PID=%lu，开始注入...", processInfo.dwProcessId);
-    const bool injected = injectOnce(processInfo.dwProcessId, dllPath, true);
+    const bool injected = injectOnce(processInfo.dwProcessId, dllPath, true, options.snapshotPath);
     if (injected) {
         logLine(L"[*] 注入完成，放行主线程");
         ResumeThread(thread.get());
@@ -148,5 +148,5 @@ int runSingleShot(const std::wstring& dllPath, const Options& options) {
         logLine(L"[x] 未找到进程 %s。加 --watch 可等它启动后自动注入。", options.processName.c_str());
         return 1;
     }
-    return injectOnce(pid, dllPath, true) ? 0 : 1;
+    return injectOnce(pid, dllPath, true, options.snapshotPath) ? 0 : 1;
 }

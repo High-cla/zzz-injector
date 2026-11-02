@@ -7,6 +7,7 @@
 #include "metrics.h"
 #include "platform.h"
 #include "remote_region.h"
+#include "snapshot.h"
 
 namespace {
 
@@ -139,9 +140,18 @@ bool injectWithLoadLibrary(HANDLE process, DWORD pid, const std::wstring& dllPat
     return true;
 }
 
+void takeSnapshotIfRequested(HANDLE process, DWORD pid, const std::wstring& dllPath,
+                             const std::wstring& snapshotPath) {
+    if (snapshotPath.empty()) return;
+    std::wstring snapshotFailure;
+    if (!snapshotModule(process, pid, fileNameOf(dllPath), snapshotPath, snapshotFailure)) {
+        logLine(L"[!] 运行期快照失败: %s", snapshotFailure.c_str());
+    }
+}
+
 }  // namespace
 
-bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose) {
+bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose, const std::wstring& snapshotPath) {
     logLine(L"[*] 找到进程 PID=%lu，打开句柄...", pid);
     UniqueHandle process(OpenProcess(kTargetAccess, FALSE, pid));
     if (!process) {
@@ -165,6 +175,7 @@ bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose) {
     if (findLoadedModule(pid, fileNameOf(dllPath), existingBase)) {
         logLine(L"[=] %s 已在目标进程中 (基址 0x%llX)，无需再注入。", fileNameOf(dllPath).c_str(),
                 static_cast<unsigned long long>(existingBase));
+        takeSnapshotIfRequested(process.get(), pid, dllPath, snapshotPath);
         return true;
     }
 
@@ -174,5 +185,6 @@ bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose) {
         logLine(L"[x] 注入失败: %s", failure.c_str());
         return false;
     }
+    takeSnapshotIfRequested(process.get(), pid, dllPath, snapshotPath);
     return true;
 }
