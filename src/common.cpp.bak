@@ -1,0 +1,52 @@
+#define WIN32_LEAN_AND_MEAN
+#include "common.h"
+#include <tlhelp32.h>
+#include <cstdarg>
+#include <cstdio>
+
+void logLine(const wchar_t* format, ...) {
+    wchar_t wideBuffer[2048]{};
+    va_list args;
+    va_start(args, format);
+    vswprintf_s(wideBuffer, format, args);
+    va_end(args);
+    char utf8Buffer[8192]{};
+    const int length = WideCharToMultiByte(CP_UTF8, 0, wideBuffer, -1, utf8Buffer,
+                                           static_cast<int>(sizeof(utf8Buffer)) - 1, nullptr, nullptr);
+    if (length > 0) fwrite(utf8Buffer, 1, static_cast<size_t>(length - 1), stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
+std::wstring win32ErrorText(DWORD code) {
+    wchar_t* buffer = nullptr;
+    const DWORD length = FormatMessageW(
+        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        nullptr, code, 0, reinterpret_cast<wchar_t*>(&buffer), 0, nullptr);
+    std::wstring text = (length != 0 && buffer != nullptr) ? std::wstring(buffer, length) : L"(未知错误)";
+    if (buffer != nullptr) LocalFree(buffer);
+    while (!text.empty() && (text.back() == L'\n' || text.back() == L'\r' || text.back() == L' ')) text.pop_back();
+    return text;
+}
+
+std::wstring fileNameOf(const std::wstring& path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+bool findLoadedModule(DWORD pid, const std::wstring& moduleName, ULONG_PTR& baseAddress) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool found = false;
+    for (BOOL has = Module32FirstW(snapshot, &entry); has != FALSE; has = Module32NextW(snapshot, &entry)) {
+        if (_wcsicmp(entry.szModule, moduleName.c_str()) == 0) {
+            baseAddress = reinterpret_cast<ULONG_PTR>(entry.modBaseAddr);
+            found = true;
+            break;
+        }
+    }
+    CloseHandle(snapshot);
+    return found;
+}

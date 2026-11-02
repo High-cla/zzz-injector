@@ -1,0 +1,576 @@
+// injector.cpp — ZZZ 注入器（x64）
+// 主路径：pipsi 式 LoadLibraryW 远程线程注入；失败时自动回退反射式 manual map。
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <tlhelp32.h>
+#include <conio.h>
+#include <cwchar>
+#include <string>
+#include <shellapi.h>
+#include "common.h"
+#include "manual_map.h"
+#include "remote_region.h"
+
+namespace {
+
+constexpr wchar_t kDefaultProcess[] = L"ZenlessZoneZero.exe";
+constexpr wchar_t kDefaultDll[] = L"Cheat.dll";
+constexpr DWORD kDefaultWaitMs = 180000;
+constexpr DWORD kTargetAccess = PROCESS_CREATE_THREAD | PROCESS_QUERY_LIMITED_INFORMATION |
+                                PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ;
+
+enum class InjectMode { Auto, LoadLibrary, Manual };
+
+struct Options {
+    std::wstring processName = kDefaultProcess;
+    std::wstring dllPath;
+    DWORD waitMs = kDefaultWaitMs;
+    InjectMode mode = InjectMode::Auto;
+    bool watch = true;                       // 默认：等游戏进程出现（一键模式）
+    bool noHelper = true;                    // 默认：不经 unlink_helper，payload 直接进 LDR
+    DWORD retryIntervalMs = 120;
+    std::wstring waitModule = L"dxgi.dll";   // 默认等 dxgi 加载后注入（抢在首个 swapchain 创建前）
+    std::wstring spawnExe;      // 非空：以 CREATE_SUSPENDED 启动它，注入后才放行主线程
+    std::wstring spawnArguments;
+    std::wstring spawnWorkingDir;
+    bool noPause = false;
+    bool showHelp = false;
+};
+
+bool isElevated() {
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) == FALSE) return false;
+    TOKEN_ELEVATION elevation{};
+    DWORD size = sizeof(elevation);
+    const bool elevated =
+        GetTokenInformation(token, TokenElevation, &elevation, size, &size) != FALSE && elevation.TokenIsElevated != 0;
+    CloseHandle(token);
+    return elevated;
+}
+
+// 原 Launcher.exe 的日志串里有 gSeDebugPrivilege：它先提权再注入。
+// 少了这一步，部分受保护进程会"开句柄成功但分配内存被拒"。
+bool enableDebugPrivilege() {
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token) == FALSE) return false;
+    LUID luid{};
+    if (LookupPrivilegeValueW(nullptr, SE_DEBUG_NAME, &luid) == FALSE) {
+        CloseHandle(token);
+        return false;
+    }
+    TOKEN_PRIVILEGES privileges{};
+    privileges.PrivilegeCount = 1;
+    privileges.Privileges[0].Luid = luid;
+    privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    const BOOL adjusted = AdjustTokenPrivileges(token, FALSE, &privileges, sizeof(privileges), nullptr, nullptr);
+    const DWORD error = GetLastError();
+    CloseHandle(token);
+    return adjusted != FALSE && error == ERROR_SUCCESS;
+}
+
+std::wstring executableDirectory() {
+    wchar_t buffer[MAX_PATH * 4]{};
+    const DWORD length = GetModuleFileNameW(nullptr, buffer, ARRAYSIZE(buffer));
+    const std::wstring path(buffer, length);
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
+}
+
+std::wstring joinPath(const std::wstring& directory, const wchar_t* name) {
+    return directory.empty() ? std::wstring(name) : directory + L"\\" + name;
+}
+
+bool fileExists(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+DWORD findProcessId(const std::wstring& processName) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    DWORD pid = 0;
+    for (BOOL has = Process32FirstW(snapshot, &entry); has != FALSE; has = Process32NextW(snapshot, &entry)) {
+        if (_wcsicmp(entry.szExeFile, processName.c_str()) == 0) {
+            pid = entry.th32ProcessID;
+            break;
+        }
+    }
+    CloseHandle(snapshot);
+    return pid;
+}
+
+bool isTarget32Bit(HANDLE process, bool& is32Bit) {
+    using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+    const auto isWow64Process2 = reinterpret_cast<IsWow64Process2Fn>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2"));
+    if (isWow64Process2 != nullptr) {
+        USHORT processMachine = 0;
+        USHORT nativeMachine = 0;
+        if (isWow64Process2(process, &processMachine, &nativeMachine) != FALSE) {
+            is32Bit = processMachine == IMAGE_FILE_MACHINE_I386;
+            return true;
+        }
+    }
+    BOOL wow64 = FALSE;
+    if (IsWow64Process(process, &wow64) == FALSE) return false;
+    is32Bit = wow64 != FALSE;
+    return true;
+}
+
+bool readImageMachine(const std::wstring& path, WORD& machine) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    IMAGE_DOS_HEADER dos{};
+    DWORD read = 0;
+    bool ok = ReadFile(file, &dos, sizeof(dos), &read, nullptr) != FALSE && read == sizeof(dos) &&
+              dos.e_magic == IMAGE_DOS_SIGNATURE;
+    if (ok) {
+        IMAGE_NT_HEADERS64 headers{};
+        LARGE_INTEGER offset{};
+        offset.QuadPart = dos.e_lfanew;
+        ok = SetFilePointerEx(file, offset, nullptr, FILE_BEGIN) != FALSE &&
+             ReadFile(file, &headers, sizeof(headers), &read, nullptr) != FALSE && read >= 6 &&
+             headers.Signature == IMAGE_NT_SIGNATURE;
+        if (ok) machine = headers.FileHeader.Machine;
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+// 远程线程创建：先 CreateRemoteThread，被拒则退回 NtCreateThreadEx（原 Launcher 的做法）
+HANDLE createRemoteThreadRobust(HANDLE process, void* startRoutine, void* parameter, std::wstring& failure) {
+    HANDLE thread = CreateRemoteThread(process, nullptr, 0,
+                                       reinterpret_cast<LPTHREAD_START_ROUTINE>(startRoutine), parameter, 0, nullptr);
+    if (thread != nullptr) return thread;
+
+    const DWORD createError = GetLastError();
+    using NtCreateThreadExFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, PVOID, HANDLE, PVOID, PVOID, ULONG, SIZE_T, SIZE_T,
+                                            SIZE_T, PVOID);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto ntCreateThreadEx = ntdll == nullptr
+                                      ? nullptr
+                                      : reinterpret_cast<NtCreateThreadExFn>(GetProcAddress(ntdll, "NtCreateThreadEx"));
+    if (ntCreateThreadEx != nullptr) {
+        HANDLE ntThread = nullptr;
+        const LONG status = ntCreateThreadEx(&ntThread, 0x1FFFFF, nullptr, process, startRoutine, parameter, 0, 0, 0, 0,
+                                             nullptr);
+        if (status >= 0 && ntThread != nullptr) return ntThread;
+        failure = L"CreateRemoteThread 失败(" + win32ErrorText(createError) + L")，NtCreateThreadEx 也失败(NTSTATUS=0x" +
+                  std::to_wstring(status) + L")";
+        return nullptr;
+    }
+    failure = L"CreateRemoteThread 失败: " + win32ErrorText(createError);
+    return nullptr;
+}
+
+// 方式一：在目标进程建远程线程调 LoadLibraryW（与原 Launcher 相同）。
+// 路径字符串优先用 section 映射写入，失败才退回 VirtualAllocEx。
+bool injectWithLoadLibrary(HANDLE process, DWORD pid, const std::wstring& dllPath, DWORD waitMs,
+                           std::wstring& failure, bool verifyModule = true) {
+    const SIZE_T payloadBytes = (dllPath.size() + 1) * sizeof(wchar_t);
+    RemoteRegion region;
+    void* remotePath = nullptr;
+    std::string useSection;
+    std::wstring regionFailure;
+    // 先试 VirtualAllocEx（官方启动器的主路径，匿名内存，不留文件映射痕迹）
+    remotePath = VirtualAllocEx(process, nullptr, payloadBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (remotePath != nullptr) {
+        SIZE_T written = 0;
+        if (WriteProcessMemory(process, remotePath, dllPath.c_str(), payloadBytes, &written) == FALSE ||
+            written != payloadBytes) {
+            failure = L"WriteProcessMemory 失败: " + win32ErrorText(GetLastError());
+            VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+            return false;
+        }
+        logLine(L"  路径写入方式: VirtualAllocEx @ 0x%llX",
+                static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(remotePath)));
+    } else {
+        logLine(L"  VirtualAllocEx 被拒（%s），改用 section 映射", win32ErrorText(GetLastError()).c_str());
+    }
+    if (remotePath == nullptr && allocateRemoteRegion(process, payloadBytes, PAGE_READWRITE, region, regionFailure)) {
+        logLine(L"  路径写入方式: section 映射 @ 0x%llX", static_cast<unsigned long long>(
+                                                              reinterpret_cast<ULONG_PTR>(region.base)));
+        if (!writeRemoteRegion(region, 0, dllPath.c_str(), payloadBytes, failure)) {
+            closeRemoteRegion(region);
+            return false;
+        }
+        remotePath = region.base;
+        useSection = "section";
+    } else if (remotePath == nullptr) {
+        failure = L"两种分配方式都失败: " + regionFailure;
+        return false;
+    }
+
+    const auto loadLibrary = reinterpret_cast<LPTHREAD_START_ROUTINE>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW"));
+    if (loadLibrary == nullptr) {
+        failure = L"解析 LoadLibraryW 失败";
+        if (!useSection.empty()) closeRemoteRegion(region);
+        else VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+        return false;
+    }
+    HANDLE thread = createRemoteThreadRobust(process, reinterpret_cast<void*>(loadLibrary), remotePath, failure);
+    if (thread == nullptr) {
+        if (!useSection.empty()) closeRemoteRegion(region);
+        else VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+        return false;
+    }
+    const DWORD waitResult = WaitForSingleObject(thread, waitMs);
+    DWORD exitCode = 0;
+    GetExitCodeThread(thread, &exitCode);
+    CloseHandle(thread);
+    if (useSection.empty()) VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+    if (waitResult != WAIT_OBJECT_0) {
+        failure = L"远程线程未在超时内结束（可能卡在 DLL 初始化）";
+        return false;
+    }
+    logLine(L"  远程线程退出码(LoadLibraryW 低 32 位): 0x%08lX", exitCode);
+    if (exitCode == 0) {
+        failure = L"LoadLibraryW 返回 0：DLL 未能加载（缺依赖或 DllMain 返回 FALSE）";
+        return false;
+    }
+    if (!verifyModule) return true;  // 辅助模块会自摘链表，不能用模块枚举验证
+    ULONG_PTR baseAddress = 0;
+    if (!findLoadedModule(pid, fileNameOf(dllPath), baseAddress)) {
+        logLine(L"  [!] 模块枚举未命中（进程早期枚举常被拒），以退出码为准视为成功");
+        return true;
+    }
+    logLine(L"  模块已进入 LDR: %s @ 0x%llX", fileNameOf(dllPath).c_str(),
+            static_cast<unsigned long long>(baseAddress));
+    return true;
+}
+
+// ---- 目标进程诊断：定位“拒绝访问”到底来自哪一层 ----
+void printModuleMatches(DWORD pid, const wchar_t* const* keywords, size_t keywordCount) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        logLine(L"  模块枚举失败: %s", win32ErrorText(GetLastError()).c_str());
+        return;
+    }
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL has = Module32FirstW(snapshot, &entry); has != FALSE; has = Module32NextW(snapshot, &entry)) {
+        for (size_t i = 0; i < keywordCount; ++i) {
+            if (wcsstr(entry.szModule, keywords[i]) != nullptr) {
+                logLine(L"  可疑模块: %s", entry.szModule);
+                break;
+            }
+        }
+    }
+    CloseHandle(snapshot);
+}
+
+void diagnoseTarget(DWORD pid, HANDLE process) {
+    wchar_t imagePath[MAX_PATH * 2]{};
+    DWORD pathLength = ARRAYSIZE(imagePath);
+    if (QueryFullProcessImageNameW(process, 0, imagePath, &pathLength) != FALSE) {
+        logLine(L"  进程路径: %s", imagePath);
+    } else {
+        logLine(L"  进程路径查询失败: %s", win32ErrorText(GetLastError()).c_str());
+    }
+
+    struct AccessProbe {
+        DWORD access;
+        const wchar_t* name;
+    };
+    const AccessProbe probes[] = {
+        {PROCESS_QUERY_LIMITED_INFORMATION, L"QUERY_LIMITED_INFORMATION"},
+        {PROCESS_VM_READ, L"VM_READ"},
+        {PROCESS_VM_WRITE, L"VM_WRITE"},
+        {PROCESS_VM_OPERATION, L"VM_OPERATION"},
+        {PROCESS_CREATE_THREAD, L"CREATE_THREAD"},
+    };
+    for (const AccessProbe& probe : probes) {
+        HANDLE probeHandle = OpenProcess(probe.access, FALSE, pid);
+        if (probeHandle != nullptr) {
+            logLine(L"  OpenProcess(%s): 允许", probe.name);
+            CloseHandle(probeHandle);
+        } else {
+            logLine(L"  OpenProcess(%s): 拒绝 (%s)", probe.name, win32ErrorText(GetLastError()).c_str());
+        }
+    }
+
+    using NtQueryInformationProcessFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    const auto ntQuery = reinterpret_cast<NtQueryInformationProcessFn>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
+    if (ntQuery != nullptr) {
+        ULONG protection = 0;
+        ULONG returned = 0;
+        const LONG status = ntQuery(process, 61 /* ProcessProtectionInformation */, &protection, sizeof(protection), &returned);
+        if (status == 0) {
+            logLine(L"  保护级别(PS_PROTECTION): 0x%02X%s", protection,
+                    protection != 0 ? L"  <== 受保护进程(PPL)，常规注入不可能" : L"  (无)");
+        } else {
+            logLine(L"  保护级别查询失败: NTSTATUS=0x%08lX", static_cast<unsigned long>(status));
+        }
+    }
+
+    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamicCode{};
+    if (GetProcessMitigationPolicy(process, ProcessDynamicCodePolicy, &dynamicCode, sizeof(dynamicCode)) != FALSE) {
+        logLine(L"  动态代码策略(ACG): ProhibitDynamicCode=%d AllowThreadOptOut=%d", dynamicCode.ProhibitDynamicCode,
+                dynamicCode.AllowThreadOptOut);
+    } else {
+        logLine(L"  动态代码策略查询失败: %s", win32ErrorText(GetLastError()).c_str());
+    }
+
+    const wchar_t* const keywords[] = {L"ace", L"anti", L"mhy", L"sguard", L"protect", L"tencent", L"vanguard",
+                                       L"tp3", L"qsg", L"obfusc"};
+    printModuleMatches(pid, keywords, ARRAYSIZE(keywords));
+}
+
+// 非管理员时用 UAC 重新拉起自己（游戏以管理员运行时必需）
+bool relaunchElevated() {
+    wchar_t exePath[MAX_PATH * 4]{};
+    if (GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath)) == 0) return false;
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.lpVerb = L"runas";
+    info.lpFile = exePath;
+    info.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&info) != FALSE;
+}
+
+int printUsage() {
+    logLine(L"用法: ZZZ-Cheat.exe [选项]   —— 不加任何参数 = 一键模式");
+    logLine(L"  一键模式: 等 ZenlessZoneZero.exe 出现 -> 等它加载 dxgi.dll -> 注入同目录 Cheat.dll（不需要 helper）");
+    logLine(L"  --process, -p <exe名>   目标进程（默认 ZenlessZoneZero.exe）");
+    logLine(L"  --dll, -d <路径>        要注入的 DLL（默认本程序目录下的 Cheat.dll）");
+    logLine(L"  --wait, -w <毫秒>       等待注入线程的上限（默认 30000）");
+    logLine(L"  --mode, -m <auto|ll|manual>  auto=先 LoadLibrary，失败回退 manual map（默认）");
+    logLine(L"  --no-pause              结束后不等待按键");
+    return 2;
+}
+
+InjectMode parseMode(const std::wstring& value) {
+    if (_wcsicmp(value.c_str(), L"manual") == 0) return InjectMode::Manual;
+    if (_wcsicmp(value.c_str(), L"ll") == 0 || _wcsicmp(value.c_str(), L"loadlibrary") == 0) {
+        return InjectMode::LoadLibrary;
+    }
+    return InjectMode::Auto;
+}
+
+Options parseArguments(int argc, wchar_t** argv) {
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring key = argv[i];
+        const bool hasValue = i + 1 < argc;
+        if (key == L"--help" || key == L"-h") {
+            options.showHelp = true;
+        } else if ((key == L"--process" || key == L"-p") && hasValue) {
+            options.processName = argv[++i];
+        } else if ((key == L"--dll" || key == L"-d") && hasValue) {
+            options.dllPath = argv[++i];
+        } else if ((key == L"--wait" || key == L"-w") && hasValue) {
+            options.waitMs = static_cast<DWORD>(_wtoi(argv[++i]));
+        } else if ((key == L"--mode" || key == L"-m") && hasValue) {
+            options.mode = parseMode(argv[++i]);
+        } else if (key == L"--wait-module" && hasValue) {
+            options.waitModule = argv[++i];
+        } else if (key == L"--spawn" && hasValue) {
+            options.spawnExe = argv[++i];
+        } else if (key == L"--spawn-args" && hasValue) {
+            options.spawnArguments = argv[++i];
+        } else if (key == L"--spawn-dir" && hasValue) {
+            options.spawnWorkingDir = argv[++i];
+        } else if (key == L"--no-helper") {
+            options.noHelper = true;
+        } else if (key == L"--watch") {
+            options.watch = true;
+        } else if (key == L"--retry-ms" && hasValue) {
+            options.retryIntervalMs = static_cast<DWORD>(_wtoi(argv[++i]));
+        } else if (key == L"--no-pause") {
+            options.noPause = true;
+        } else {
+            options.showHelp = true;
+        }
+    }
+    return options;
+}
+
+void pauseIfInteractive(bool noPause) {
+    if (noPause) return;
+    DWORD mode = 0;
+    if (GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) == FALSE) return;  // 被脚本调用时不阻塞
+    logLine(L"按任意键退出...");
+    _getch();
+}
+
+}  // namespace
+
+bool injectIntoProcess(DWORD pid, const std::wstring& dllPath, const Options& options, bool verbose) {
+    logLine(L"[*] 找到进程 PID=%lu，打开句柄...", pid);
+    HANDLE process = OpenProcess(kTargetAccess, FALSE, pid);
+    if (process == nullptr) {
+        logLine(L"[x] OpenProcess 失败: %s", win32ErrorText(GetLastError()).c_str());
+        return false;
+    }
+
+    if (verbose) {
+        logLine(L"[*] 目标进程诊断：");
+        diagnoseTarget(pid, process);
+    }
+
+    bool targetIs32Bit = false;
+    if (!isTarget32Bit(process, targetIs32Bit) || targetIs32Bit) {
+        logLine(L"[x] 目标不是 x64 进程，放弃");
+        CloseHandle(process);
+        return false;
+    }
+
+    ULONG_PTR existingBase = 0;
+    if (findLoadedModule(pid, fileNameOf(dllPath), existingBase)) {
+        logLine(L"[=] %s 已在目标进程中 (基址 0x%llX)，无需再注入。", fileNameOf(dllPath).c_str(),
+                static_cast<unsigned long long>(existingBase));
+        CloseHandle(process);
+        return true;
+    }
+
+    bool injected = false;
+    const std::wstring helperPath = joinPath(executableDirectory(), L"unlink_helper.dll");
+    const bool useHelper = !options.noHelper && fileExists(helperPath);
+    if (useHelper) {
+        logLine(L"[*] 单次注入：辅助模块（加载 payload + 摘除模块链表节点）...");
+        std::wstring failure;
+        if (injectWithLoadLibrary(process, pid, helperPath, options.waitMs, failure, false)) {
+            injected = true;
+        } else {
+            logLine(L"[x] 辅助模块注入失败: %s", failure.c_str());
+        }
+    }
+    if (!injected && options.mode != InjectMode::Manual) {
+        logLine(L"[*] 方式一：LoadLibrary 远程线程注入...");
+        std::wstring failure;
+        if (injectWithLoadLibrary(process, pid, dllPath, options.waitMs, failure)) {
+            injected = true;
+        } else {
+            logLine(L"[x] LoadLibrary 注入失败: %s", failure.c_str());
+        }
+    }
+    if (!injected && options.mode != InjectMode::LoadLibrary) {
+        logLine(L"[*] 方式二：回退 manual map（反射映射 + 手工调 DllMain）...");
+        std::wstring failure;
+        if (manualMapInject(process, pid, dllPath, options.waitMs, failure)) {
+            injected = true;
+        } else {
+            logLine(L"[x] manual map 失败: %s", failure.c_str());
+        }
+    }
+    CloseHandle(process);
+    return injected;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleTitleW(L"ZZZ Cheat 一键注入");
+    SetConsoleOutputCP(CP_UTF8);
+    if (!isElevated()) {
+        wprintf(L"[*] 需要管理员权限，正在通过 UAC 重新启动...\n");
+        if (relaunchElevated()) return 0;
+        wprintf(L"[!] 提权被取消，继续以普通权限运行（游戏若以管理员运行会失败）。\n");
+    }
+    const Options options = parseArguments(argc, argv);
+    if (options.showHelp) {
+        const int code = printUsage();
+        pauseIfInteractive(options.noPause);
+        return code;
+    }
+
+    const std::wstring dllPath =
+        options.dllPath.empty() ? joinPath(executableDirectory(), kDefaultDll) : options.dllPath;
+    logLine(L"[*] 目标进程: %s", options.processName.c_str());
+    logLine(L"[*] 目标 DLL: %s", dllPath.c_str());
+    if (!isElevated()) logLine(L"[!] 当前非管理员：若游戏以管理员运行时注入会因权限被拒。");
+    logLine(L"[%s] SeDebugPrivilege", enableDebugPrivilege() ? L"+" : L"x");
+
+    if (!fileExists(dllPath)) {
+        logLine(L"[x] DLL 不存在: %s", dllPath.c_str());
+        pauseIfInteractive(options.noPause);
+        return 1;
+    }
+    WORD dllMachine = 0;
+    if (!readImageMachine(dllPath, dllMachine)) {
+        logLine(L"[x] 无法读取 DLL 的 PE 头（文件损坏？）");
+        pauseIfInteractive(options.noPause);
+        return 1;
+    }
+    if (dllMachine != IMAGE_FILE_MACHINE_AMD64) {
+        logLine(L"[x] DLL 不是 x64 (machine=0x%04X)", dllMachine);
+        pauseIfInteractive(options.noPause);
+        return 1;
+    }
+
+    bool injected = false;
+    if (!options.spawnExe.empty()) {
+        // 抢跑注入：进程创建后立刻挂起，此时游戏代码一行没跑，反作弊还没给它上保护
+        logLine(L"[*] 挂起启动: %s", options.spawnExe.c_str());
+        std::wstring commandLine = L"\"" + options.spawnExe + L"\"";
+        if (!options.spawnArguments.empty()) commandLine += L" " + options.spawnArguments;
+        std::wstring workingDir = options.spawnWorkingDir;
+        if (workingDir.empty()) {
+            const size_t slash = options.spawnExe.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) workingDir = options.spawnExe.substr(0, slash);
+        }
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION processInfo{};
+        if (CreateProcessW(options.spawnExe.c_str(), commandLine.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED,
+                           nullptr, workingDir.empty() ? nullptr : workingDir.c_str(), &startup, &processInfo) == FALSE) {
+            logLine(L"[x] CreateProcess 失败: %s", win32ErrorText(GetLastError()).c_str());
+        } else {
+            logLine(L"[*] 已创建挂起进程 PID=%lu，开始注入...", processInfo.dwProcessId);
+            injected = injectIntoProcess(processInfo.dwProcessId, dllPath, options, true);
+            if (injected) {
+                logLine(L"[*] 注入完成，放行主线程");
+                ResumeThread(processInfo.hThread);
+            } else {
+                logLine(L"[x] 注入失败，终止该进程（避免半启动状态）");
+                TerminateProcess(processInfo.hProcess, 1);
+            }
+            CloseHandle(processInfo.hThread);
+            CloseHandle(processInfo.hProcess);
+        }
+    } else if (options.watch) {
+        logLine(L"[*] 监听模式：等 %s 出现即注入（最长 %lu 秒，重试间隔 %lu ms）", options.processName.c_str(),
+                options.waitMs / 1000, options.retryIntervalMs);
+        const ULONGLONG deadline = GetTickCount64() + options.waitMs;
+        bool verbose = true;
+        while (GetTickCount64() < deadline) {
+            const DWORD pid = findProcessId(options.processName);
+            if (pid != 0) {
+                if (!options.waitModule.empty()) {
+                    ULONG_PTR moduleBase = 0;
+                    if (!findLoadedModule(pid, options.waitModule, moduleBase)) {
+                        Sleep(options.retryIntervalMs);
+                        continue;
+                    }
+                    logLine(L"[*] 目标已加载 %s @ 0x%llX，立即注入", options.waitModule.c_str(),
+                            static_cast<unsigned long long>(moduleBase));
+                }
+                injected = injectIntoProcess(pid, dllPath, options, verbose);
+                if (injected) break;
+                verbose = false;
+            }
+            Sleep(options.retryIntervalMs);
+        }
+        if (!injected) logLine(L"[x] 监听超时，未能注入");
+    } else {
+        logLine(L"[*] 查找运行中的游戏进程...");
+        const DWORD pid = findProcessId(options.processName);
+        if (pid == 0) {
+            logLine(L"[x] 未找到进程 %s。加 --watch 可等它启动后自动注入。", options.processName.c_str());
+            pauseIfInteractive(options.noPause);
+            return 1;
+        }
+        injected = injectIntoProcess(pid, dllPath, options, true);
+    }
+
+    if (injected) {
+        logLine(L"[+] Injection successful. %s", fileNameOf(dllPath).c_str());
+    } else {
+        logLine(L"[x] Injection failed.");
+    }
+    pauseIfInteractive(options.noPause);
+    return injected ? 0 : 1;
+}
