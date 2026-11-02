@@ -4,6 +4,7 @@
 #include <tlhelp32.h>
 
 #include "common.h"
+#include "module_query.h"
 
 std::wstring win32ErrorText(DWORD code) {
     wchar_t* buffer = nullptr;
@@ -22,20 +23,9 @@ std::wstring fileNameOf(const std::wstring& path) {
 }
 
 bool findLoadedModule(DWORD pid, const std::wstring& moduleName, ULONG_PTR& baseAddress) {
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
-    if (snapshot == INVALID_HANDLE_VALUE) return false;
-    MODULEENTRY32W entry{};
-    entry.dwSize = sizeof(entry);
-    bool found = false;
-    for (BOOL has = Module32FirstW(snapshot, &entry); has != FALSE; has = Module32NextW(snapshot, &entry)) {
-        if (_wcsicmp(entry.szModule, moduleName.c_str()) == 0) {
-            baseAddress = reinterpret_cast<ULONG_PTR>(entry.modBaseAddr);
-            found = true;
-            break;
-        }
-    }
-    CloseHandle(snapshot);
-    return found;
+    // 三条通道自动降级：Toolhelp 常被反作弊拒，PSAPI / PEB 仍可能通。
+    const ModuleProbe probe = probeModules(pid);
+    return findModuleInProbe(probe, moduleName, baseAddress);
 }
 
 DWORD findProcessId(const std::wstring& processName) {
