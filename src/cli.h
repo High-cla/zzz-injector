@@ -12,6 +12,10 @@ struct Options {
     std::wstring spawnExe;
     std::wstring spawnArguments;
     std::wstring spawnWorkingDir;
+    DWORD targetPid = 0;  // 非 0 时按 PID 定位目标，忽略 --process 的名称匹配
+    DWORD processPollMs = 20;  // 等进程出现的轮询间隔
+    DWORD modulePollMs = 10;   // 等模块加载的轮询间隔
+    std::wstring metricsPath;  // 非空则每次运行追加一行 JSON 度量
     bool watch = true;
     bool noPause = false;
     bool noElevate = false;  // 测试用：不触发 UAC，保证退出码来自真正的执行者

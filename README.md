@@ -28,6 +28,9 @@ ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 | `--spawn <exe>` | 挂起启动目标，注入后放行（排障用） |
 | `--spawn-args <args>` / `--spawn-dir <dir>` | 配合 `--spawn` |
 | `--no-pause` | 结束不停顿（脚本用） |
+| `--pid <n>` | 直接指定目标进程号（跳过按名称查找，测试用） |
+| `--poll <ms>` | 等进程出现的轮询间隔（默认 20；3 秒后退避到 100） |
+| `--metrics <path>` | 把本次运行的阶段耗时追加成一行 JSON（基准测量用） |
 | `--no-elevate` | 不自动申请管理员权限（测试用） |
 | `--help` | 帮助（退出码 0） |
 
@@ -58,6 +61,8 @@ src/logging.*        按会话独立的日志（控制台 + 文件）
 src/common.*         RAII 句柄
 tools/test_host.cpp  冒烟测试宿主（自带 PID/结果文件，不按进程名杀进程）
 tools/smoke.bat      冒烟：注入测试宿主并核对宿主自报结果
+tools/bench.ts       性能基线：并行跑 N 次注入，输出 p50/p95/p99（见 docs/perf-baseline.md）
+src/metrics.*        QPC 微秒计时打点 + 一行 JSON 输出
 tools/lint.bat       clang-tidy（配置见 .clang-tidy）
 attic/               已废弃路线（winhttp 代理、manual map、helper、分析脚本）
 ```
@@ -73,6 +78,21 @@ tools\lint.bat   # clang-tidy
 ```
 
 冒烟判定规则：注入器返回 0 **且** 测试宿主自报 `loaded`，两者缺一即失败；脚本只 `taskkill /PID` 自己启动的实例。
+
+## 性能基线
+
+`node tools/bench.ts --single 25 --watch 20 --idle 4 --write`（约 6 秒，8 路并行，产物写 `docs/perf-baseline.md`）
+
+本机实测（对测试宿主，非游戏）：
+
+| 场景 | total p50 | total p95 | total p99 |
+|---|---:|---:|---:|
+| 单发（宿主已在运行） | 2.23 ms | 4.36 ms | 5.06 ms |
+| 监听（宿主随后启动） | 5.60 ms | 7.58 ms | 8.37 ms |
+
+- 注入本身（发现进程 → 远程线程建立）约 1.3 ms；绝大部分时间花在等进程出现的轮询相位。
+- 空转等 5 s 的轮询开销：内核 CPU 约 62 ms（≈1.2% 单核）；前 3 s 用 20 ms 间隔，之后退避到 100 ms。
+- 数据只反映注入器自身开销，**不含**游戏侧 dxgi 加载与反作弊判定的时间。
 
 ## 排障
 

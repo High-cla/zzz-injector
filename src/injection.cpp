@@ -4,6 +4,7 @@
 #include "common.h"
 #include "diagnostics.h"
 #include "logging.h"
+#include "metrics.h"
 #include "platform.h"
 #include "remote_region.h"
 
@@ -51,6 +52,7 @@ bool prepareRemotePath(HANDLE process, const std::wstring& dllPath, RemotePath& 
             return false;
         }
         path.address = anonymous;
+        metrics::mark("remote_ready");
         logLine(L"  路径写入方式: VirtualAllocEx @ 0x%llX",
                 static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(anonymous)));
         return true;
@@ -67,7 +69,9 @@ bool prepareRemotePath(HANDLE process, const std::wstring& dllPath, RemotePath& 
     path.address = region.base;
     logLine(L"  路径写入方式: section 映射 @ 0x%llX",
             static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(region.base)));
-    return writeRemoteRegion(region, 0, dllPath.c_str(), payloadBytes, failure);
+    if (!writeRemoteRegion(region, 0, dllPath.c_str(), payloadBytes, failure)) return false;
+    metrics::mark("remote_ready");
+    return true;
 }
 
 // CreateRemoteThread 失败时退回 NtCreateThreadEx（两者都是"建远程线程"，语义等价）。
@@ -108,6 +112,7 @@ bool injectWithLoadLibrary(HANDLE process, DWORD pid, const std::wstring& dllPat
 
     UniqueHandle thread(createRemoteThreadRobust(process, reinterpret_cast<void*>(loadLibrary), path.address, failure));
     if (!thread) return false;
+    metrics::mark("thread_created");
 
     const DWORD waitResult = WaitForSingleObject(thread.get(), kThreadWaitMs);
     DWORD exitCode = 0;
@@ -117,6 +122,7 @@ bool injectWithLoadLibrary(HANDLE process, DWORD pid, const std::wstring& dllPat
         return false;
     }
     path.release();  // LoadLibraryW 已复制路径字符串，临时内存可以回收
+    metrics::mark("module_loaded");
 
     logLine(L"  远程线程退出码(LoadLibraryW): 0x%08lX", exitCode);
     if (exitCode == 0) {

@@ -44,6 +44,27 @@ ApplyResult setProcess(ParseContext& ctx) {
 ApplyResult setDll(ParseContext& ctx) {
     return takeValue(ctx, ctx.argv[ctx.index], ctx.options->dllPath);
 }
+ApplyResult setPid(ParseContext& ctx) {
+    std::wstring value;
+    if (takeValue(ctx, ctx.argv[ctx.index], value) != ApplyResult::Ok) return ApplyResult::Error;
+    if (!parsePositiveDword(value, ctx.options->targetPid)) {
+        ctx.error = L"--pid 需要正整数进程号";
+        return ApplyResult::Error;
+    }
+    return ApplyResult::Ok;
+}
+ApplyResult setProcessPoll(ParseContext& ctx) {
+    std::wstring value;
+    if (takeValue(ctx, ctx.argv[ctx.index], value) != ApplyResult::Ok) return ApplyResult::Error;
+    if (!parsePositiveDword(value, ctx.options->processPollMs)) {
+        ctx.error = L"--poll 需要正整数毫秒值";
+        return ApplyResult::Error;
+    }
+    return ApplyResult::Ok;
+}
+ApplyResult setMetrics(ParseContext& ctx) {
+    return takeValue(ctx, ctx.argv[ctx.index], ctx.options->metricsPath);
+}
 ApplyResult setWait(ParseContext& ctx) {
     std::wstring value;
     if (takeValue(ctx, ctx.argv[ctx.index], value) != ApplyResult::Ok) return ApplyResult::Error;
@@ -110,6 +131,9 @@ struct OptionSpec {
 const OptionSpec kOptions[] = {
     {L"--process", L"<name>", L"-p", setProcess, L"目标进程名（默认 ZenlessZoneZero.exe）"},
     {L"--dll", L"<path>", L"-d", setDll, L"要注入的 DLL（默认 exe 同目录 Cheat.dll）"},
+    {L"--pid", L"<n>", nullptr, setPid, L"直接指定目标进程号（跳过按名称查找）"},
+    {L"--poll", L"<ms>", nullptr, setProcessPoll, L"等进程出现的轮询间隔（默认 20，测量用）"},
+    {L"--metrics", L"<path>", nullptr, setMetrics, L"把本次运行的阶段耗时追加成一行 JSON（基准测量用）"},
     {L"--wait", L"<ms>", L"-w", setWait, L"等待上限（默认 180000）"},
     {L"--wait-module", L"<dll>", nullptr, setWaitModule, L"等目标加载该模块后注入（默认 dxgi.dll；none 关闭）"},
     {L"--watch", nullptr, nullptr, setWatch, L"监听目标进程出现（默认开启）"},

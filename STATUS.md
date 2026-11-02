@@ -9,7 +9,7 @@
 
 ## 关键事实
 
-- 注入窗口 = dxgi.dll 加载后到首个 swapchain 创建前（约 100~200 ms），轮询 10 ms
+- 注入窗口 = dxgi.dll 加载后到首个 swapchain 创建前（约 100~200 ms），模块轮询 10 ms；进程轮询 20 ms 起、3 秒后退避到 100 ms
 - VirtualAllocEx 常被反作弊拒；section 回退需 CommitSize=0 + ViewShare(1)
 - 官方 Launcher.exe 只做 LoadLibrary 注入，不摘链、不 manual map（反汇编 0 处 PEB 访问，属有限扫描）
 - 反作弊终止进程时事件日志异常码为 0x00000000、模块 unknown、偏移 0、无 dump
@@ -45,8 +45,21 @@ MSYS_NO_PATHCONV=1 cmd.exe /c 'D:\git\zzz-injector\tools\smoke.bat'  # [ok] smok
 tools\lint.bat                                                  # [ok] lint clean
 ```
 
+## 性能（2026-11-03 实测，对测试宿主）
+
+| 场景 | n | total p50 | p95 | p99 | CPU/次 |
+|---|---:|---:|---:|---:|---|
+| 单发 `--no-watch` | 25 | 2.23 ms | 4.36 ms | 5.06 ms | < 15 ms（系统粒度下限） |
+| 监听 `--watch` | 20 | 5.60 ms | 7.58 ms | 8.37 ms | 同上 |
+| 空转 5 s | 4 | — | — | — | 内核 62 ms ≈ 1.2% 单核 |
+
+- 管道内部：发现进程 1.0 ms → 写入远程路径 0.3 ms → 远程线程 0.04 ms → 模块可见 0.5 ms（p50）。
+- 工具：`tools/bench.ts`（8 路并行 + 每 slot 独立宿主副本，全量 49 次运行 ~6.4 s）；`src/metrics.*` 用 QPC 微秒打点并追加一行 JSON。
+- 优化已落地：进程轮询在头 3 s 保持 20 ms、之后退避到 100 ms（长等待 CPU 从 ~4% 降到 ~1.2%）。
+- 口径限制：只测注入器自身开销；游戏侧 dxgi 加载/反作弊判定时间不在样本内，故"实机注入延迟"仍未知。
+
 ## 仍未闭合
 
 - 实机回归：注入时机未变，但当前构建尚未在游戏里复测（需用户执行）
-- 性能未测量：阶段耗时/CPU/P95 需要样本后再谈优化
+- 真实游戏内注入延迟未测（样本只覆盖注入器侧；游戏侧时机需实机日志对照）
 - 兼容矩阵（系统版本 / 目标版本）未定义

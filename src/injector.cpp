@@ -8,6 +8,7 @@
 #include "app.h"
 #include "cli.h"
 #include "logging.h"
+#include "metrics.h"
 #include "platform.h"
 
 namespace {
@@ -58,6 +59,7 @@ bool validatePayload(const std::wstring& dllPath) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    metrics::begin();
     SetConsoleTitleW(L"ZZZ Cheat 一键注入");
     SetConsoleOutputCP(CP_UTF8);
     logStartSession();
@@ -78,6 +80,7 @@ int wmain(int argc, wchar_t** argv) {
         return kExitUsage;
     }
 
+    metrics::setScenario(options.spawnExe.empty() ? (options.watch ? "watch" : "single") : "spawn");
     if (!options.relaunched && !options.noElevate && !isElevated()) {
         logLine(L"[*] 需要管理员权限，正在通过 UAC 重新启动（参数已原样转交）...");
         if (relaunchElevated()) return 0;
@@ -91,6 +94,8 @@ int wmain(int argc, wchar_t** argv) {
     logLine(L"[%s] SeDebugPrivilege", enableDebugPrivilege() ? L"+" : L"x");
 
     if (!validatePayload(dllPath)) {
+        metrics::setResult(false);
+        metrics::write(options.metricsPath.c_str());
         pauseIfInteractive(options.noPause);
         return kExitFailed;
     }
@@ -105,6 +110,8 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     logLine(code == 0 ? L"[+] Injection successful. %s" : L"[x] Injection failed.", fileNameOf(dllPath).c_str());
+    metrics::setResult(code == 0);
+    metrics::write(options.metricsPath.c_str());
     pauseIfInteractive(options.noPause);
     return code;
 }
