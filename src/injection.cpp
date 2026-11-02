@@ -7,6 +7,7 @@
 #include "metrics.h"
 #include "platform.h"
 #include "remote_region.h"
+#include "patch.h"
 #include "snapshot.h"
 
 namespace {
@@ -149,9 +150,23 @@ void takeSnapshotIfRequested(HANDLE process, DWORD pid, const std::wstring& dllP
     }
 }
 
+void applyPatchIfRequested(HANDLE process, DWORD pid, const std::wstring& patchSpec) {
+    if (patchSpec.empty()) return;
+    RuntimePatch patch;
+    std::wstring error;
+    if (!parseRuntimePatch(patchSpec, patch, error)) {
+        logLine(L"[!] 补丁参数无效: %s", error.c_str());
+        return;
+    }
+    if (!applyRuntimePatch(process, pid, patch, error)) {
+        logLine(L"[!] 补丁未应用: %s", error.c_str());
+    }
+}
+
 }  // namespace
 
-bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose, const std::wstring& snapshotPath) {
+bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose, const std::wstring& snapshotPath,
+                const std::wstring& patchSpec) {
     logLine(L"[*] 找到进程 PID=%lu，打开句柄...", pid);
     UniqueHandle process(OpenProcess(kTargetAccess, FALSE, pid));
     if (!process) {
@@ -175,6 +190,7 @@ bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose, const std:
     if (findLoadedModule(pid, fileNameOf(dllPath), existingBase)) {
         logLine(L"[=] %s 已在目标进程中 (基址 0x%llX)，无需再注入。", fileNameOf(dllPath).c_str(),
                 static_cast<unsigned long long>(existingBase));
+        applyPatchIfRequested(process.get(), pid, patchSpec);
         takeSnapshotIfRequested(process.get(), pid, dllPath, snapshotPath);
         return true;
     }
@@ -185,6 +201,7 @@ bool injectOnce(DWORD pid, const std::wstring& dllPath, bool verbose, const std:
         logLine(L"[x] 注入失败: %s", failure.c_str());
         return false;
     }
+    applyPatchIfRequested(process.get(), pid, patchSpec);
     takeSnapshotIfRequested(process.get(), pid, dllPath, snapshotPath);
     return true;
 }

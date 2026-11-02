@@ -17,6 +17,7 @@ struct Options {
     DWORD modulePollMs = 10;   // 等模块加载的轮询间隔
     std::wstring metricsPath;  // 非空则每次运行追加一行 JSON 度量
     std::wstring snapshotPath;  // 非空则注入成功后把 payload 运行时映像写到该文件
+    std::wstring patchSpec;     // 非空则注入后按 <模块>@<rva>=<hex> 写入运行时补丁（可重复）
     bool watch = true;
     bool noPause = false;
     bool noElevate = false;  // 测试用：不触发 UAC，保证退出码来自真正的执行者

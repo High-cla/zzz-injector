@@ -26,7 +26,7 @@ echo [x] MSVC not found. Set VCVARS=full\path\vcvars64.bat or install VS Build T
 exit /b 1
 
 :check
-set "APP=injector cli logging platform module_query diagnostics snapshot injection remote_region app metrics common"
+set "APP=injector cli logging platform module_query diagnostics snapshot patch injection remote_region app metrics common"
 set "CFLAGS=/nologo /std:c++17 /EHsc /O2 /MT /W4 /utf-8 /DUNICODE /D_UNICODE"
 set "LIBS=kernel32.lib user32.lib advapi32.lib shell32.lib"
 

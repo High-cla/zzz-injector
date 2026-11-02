@@ -68,6 +68,9 @@ ApplyResult setMetrics(ParseContext& ctx) {
 ApplyResult setSnapshot(ParseContext& ctx) {
     return takeValue(ctx, ctx.argv[ctx.index], ctx.options->snapshotPath);
 }
+ApplyResult setPatch(ParseContext& ctx) {
+    return takeValue(ctx, ctx.argv[ctx.index], ctx.options->patchSpec);
+}
 ApplyResult setWait(ParseContext& ctx) {
     std::wstring value;
     if (takeValue(ctx, ctx.argv[ctx.index], value) != ApplyResult::Ok) return ApplyResult::Error;
@@ -138,6 +141,7 @@ const OptionSpec kOptions[] = {
     {L"--poll", L"<ms>", nullptr, setProcessPoll, L"等进程出现的轮询间隔（默认 20，测量用）"},
     {L"--metrics", L"<path>", nullptr, setMetrics, L"把本次运行的阶段耗时追加成一行 JSON（基准测量用）"},
     {L"--snapshot", L"<path>", nullptr, setSnapshot, L"注入成功后把 payload 运行时映像写到该文件（离线分析用）"},
+    {L"--patch", L"<mod@rva=hex>", nullptr, setPatch, L"注入后按 RVA 写入字节补丁（修正硬编码偏移）"},
     {L"--wait", L"<ms>", L"-w", setWait, L"等待上限（默认 180000）"},
     {L"--wait-module", L"<dll>", nullptr, setWaitModule, L"等目标加载该模块后注入（默认 dxgi.dll；none 关闭）"},
     {L"--watch", nullptr, nullptr, setWatch, L"监听目标进程出现（默认开启）"},
