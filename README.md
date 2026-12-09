@@ -38,22 +38,7 @@ ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 
 退出码：`0` 成功，`1` 运行失败，`2` 参数错误。
 
-## 已知补丁（`--patch`，按需显式传入）
-
-内置默认补丁已全部移除：补丁与游戏 / payload 版本强耦合，写死会误伤新版本。当前经验证的补丁如下。
-
-### 拍卖大亨（BidKing）显示层全揭示（实验性）
-
-目标：`GameAssembly.dll` 的 `GMKDHNHAFIC.PONAMECEMMF()`（线索行数据谓词，读 `[rcx+0x14]` / `[rcx+0x1c]` 两个 `Nullable` 的 `hasValue`）。
-
-```bat
-ZZZ-Cheat.exe --patch GameAssembly.dll@0x1789A170=B001C3
-```
-
-- 原字节（与本机 576,775,472 字节的 `GameAssembly.dll` 逐字节核对过）：`56 48 83 ec 20 48 89 ce 80 3d ...`
-- `B0 01 C3` = `mov al,1; ret`，谓词恒真（所有线索行按「已揭示」处理）；想试反向用 `33 C0 C3`（`xor eax,eax; ret`）
-- 只改进程内存，不动磁盘文件，重启游戏即恢复；是否真的全揭示必须在游戏内看线索面板确认
-- 风险：改的是游戏本体代码，反作弊可能判定，先用无价值账号验证
+补丁（`--patch`，按需显式传入）
 
 ## 原理（每条都是实测逼出来的）
 
