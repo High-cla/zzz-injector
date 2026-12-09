@@ -2,6 +2,7 @@
 setlocal enabledelayedexpansion
 set "ROOT=%~dp0"
 
+if defined VSCMD_VER goto check
 if defined VCVARS goto use_var
 if exist "D:\BuildTools\VC\Auxiliary\Build\vcvars64.bat" goto use_default
 if exist "%ProgramFiles%\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" goto use_vs2022c
