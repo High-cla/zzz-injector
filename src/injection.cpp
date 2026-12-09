@@ -152,14 +152,21 @@ void takeSnapshotIfRequested(HANDLE process, DWORD pid, const std::wstring& dllP
 
 void applyPatchIfRequested(HANDLE process, DWORD pid, const std::wstring& patchSpec) {
     if (patchSpec.empty()) return;
-    RuntimePatch patch;
-    std::wstring error;
-    if (!parseRuntimePatch(patchSpec, patch, error)) {
-        logLine(L"[!] 补丁参数无效: %s", error.c_str());
-        return;
-    }
-    if (!applyRuntimePatch(process, pid, patch, error)) {
-        logLine(L"[!] 补丁未应用: %s", error.c_str());
+    size_t begin = 0;
+    while (begin < patchSpec.size()) {
+        const size_t sep = patchSpec.find(L';', begin);
+        const std::wstring item = patchSpec.substr(begin, sep == std::wstring::npos ? std::wstring::npos : sep - begin);
+        if (!item.empty()) {
+            RuntimePatch patch;
+            std::wstring error;
+            if (!parseRuntimePatch(item, patch, error)) {
+                logLine(L"[!] 补丁参数无效: %s", error.c_str());
+            } else if (!applyRuntimePatch(process, pid, patch, error)) {
+                logLine(L"[!] 补丁未应用: %s", error.c_str());
+            }
+        }
+        if (sep == std::wstring::npos) break;
+        begin = sep + 1;
     }
 }
 

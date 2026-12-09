@@ -33,11 +33,27 @@ ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 | `--metrics <path>` | 把本次运行的阶段耗时追加成一行 JSON（基准测量用） |
 | `--no-elevate` | 不自动申请管理员权限（测试用） |
 | `--patch <模块@rva=hex>` | 注入成功后按 RVA 写字节（修正 payload 硬编码偏移） |
-| `--no-patch` | 关闭针对已知 payload 的内置兼容补丁 |
 | `--snapshot <path>` | 注入成功后把 payload 运行时映像写成文件（离线分析用） |
 | `--help` | 帮助（退出码 0） |
 
 退出码：`0` 成功，`1` 运行失败，`2` 参数错误。
+
+## 已知补丁（`--patch`，按需显式传入）
+
+内置默认补丁已全部移除：补丁与游戏 / payload 版本强耦合，写死会误伤新版本。当前经验证的补丁如下。
+
+### 拍卖大亨（BidKing）显示层全揭示（实验性）
+
+目标：`GameAssembly.dll` 的 `GMKDHNHAFIC.PONAMECEMMF()`（线索行数据谓词，读 `[rcx+0x14]` / `[rcx+0x1c]` 两个 `Nullable` 的 `hasValue`）。
+
+```bat
+ZZZ-Cheat.exe --patch GameAssembly.dll@0x1789A170=B001C3
+```
+
+- 原字节（与本机 576,775,472 字节的 `GameAssembly.dll` 逐字节核对过）：`56 48 83 ec 20 48 89 ce 80 3d ...`
+- `B0 01 C3` = `mov al,1; ret`，谓词恒真（所有线索行按「已揭示」处理）；想试反向用 `33 C0 C3`（`xor eax,eax; ret`）
+- 只改进程内存，不动磁盘文件，重启游戏即恢复；是否真的全揭示必须在游戏内看线索面板确认
+- 风险：改的是游戏本体代码，反作弊可能判定，先用无价值账号验证
 
 ## 原理（每条都是实测逼出来的）
 
@@ -49,7 +65,7 @@ ZZZ-Cheat.exe --watch --wait 180000 --wait-module dxgi.dll
 | 不摘 PEB 链表、不 manual map | 实测摘链版本进大厅被终止，直接注入则正常 —— 摘链本身成了新的可疑点 |
 | 只注入一次 | 反作弊在进程起来后很快上锁，第二次 CreateRemoteThread 会被拒；失败即放弃 |
 | 必须管理员 | OpenProcess 需要 VM_OPERATION / VM_WRITE / CREATE_THREAD |
-| 内置兼容补丁 | 旧 14 MB payload 的偏移表按游戏版本硬编码；实测 `0x1F833D60` 在 3.3.0 上语义不符，注入后跳过该次调用（`call rax`→`nop nop`）大厅即稳定 |
+| 不内置补丁 | 旧 14 MB payload 的 `0x87eeb=9090` 兼容补丁随 payload 换版失效，已移除（2026-12-02）；版本相关的字节补丁改为 `--patch` 显式传入，见「已知补丁」 |
 
 ## 代码结构（分层模块化单体）
 

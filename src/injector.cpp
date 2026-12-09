@@ -17,11 +17,6 @@ constexpr const wchar_t* kDefaultDll = L"Cheat.dll";
 constexpr int kExitFailed = 1;
 constexpr int kExitUsage = 2;
 
-// 已知的 14 MB 加壳 payload：偏移表与 3.3.0 不匹配，实测在其 0x87eeb 处跳过
-// 一次硬编码调用（call rax -> nop nop）后大厅稳定。按文件大小识别，避免误伤其他 payload。
-constexpr unsigned long long kKnownPayloadBytes = 14427648ULL;
-constexpr const wchar_t* kKnownPayloadPatch = L"0x87eeb=9090";
-
 bool relaunchElevated() {
     wchar_t exePath[MAX_PATH * 4]{};
     if (GetModuleFileNameW(nullptr, exePath, ARRAYSIZE(exePath)) == 0) return false;
@@ -105,14 +100,6 @@ int wmain(int argc, wchar_t** argv) {
         return kExitFailed;
     }
 
-    if (options.patchSpec.empty() && !options.noDefaultPatch) {
-        unsigned long long payloadBytes = 0;
-        if (fileSizeOf(dllPath, payloadBytes) && payloadBytes == kKnownPayloadBytes) {
-            options.patchSpec = fileNameOf(dllPath) + L"@" + kKnownPayloadPatch;
-            logLine(L"[*] 已启用内置兼容补丁: %s（payload %llu 字节匹配已知版本）", options.patchSpec.c_str(),
-                    payloadBytes);
-        }
-    }
 
     int code = kExitFailed;
     if (!options.spawnExe.empty()) {

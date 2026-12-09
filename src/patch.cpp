@@ -96,5 +96,24 @@ bool applyRuntimePatch(HANDLE process, DWORD pid, const RuntimePatch& patch, std
         return false;
     }
     logLine(L"[*] 已应用运行时补丁: %s@0x%lX（%zu 字节）", patch.moduleName.c_str(), patch.rva, patch.bytes.size());
+    BYTE after[kMaxPatchBytes]{};
+    SIZE_T readBack = 0;
+    if (ReadProcessMemory(process, target, after, patch.bytes.size(), &readBack) == FALSE ||
+        readBack != patch.bytes.size()) {
+        logLine(L"[!] 补丁回读失败: %s", win32ErrorText(GetLastError()).c_str());
+        return true;
+    }
+    std::wstring hex;
+    const wchar_t* digits = L"0123456789ABCDEF";
+    for (SIZE_T i = 0; i < readBack; ++i) {
+        hex += digits[after[i] >> 4];
+        hex += digits[after[i] & 0xF];
+        hex += L' ';
+    }
+    logLine(L"[*] 补丁回读: %s", hex.c_str());
+    if (!std::equal(patch.bytes.begin(), patch.bytes.end(), after)) {
+        logLine(L"[!] 回读与写入不一致：补丁可能被反作弊拦截，或内存随后又被改写");
+        return false;
+    }
     return true;
 }

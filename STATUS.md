@@ -4,8 +4,9 @@
 
 - 一键程序：`D:\git\zzz\ZZZ-Cheat.exe` + 同目录 `Cheat.dll`(md5 e9f64919cfa84831777e82f5a61b06ef)
 - 有效组合：`--watch --wait 180000 --wait-module dxgi.dll`（默认值即此）
-- 实测：进大厅停留两分钟不崩（2026-11-03，`--patch Cheat.dll@0x87eeb=9090`；现已是内置默认）
+- 实测：进大厅停留两分钟不崩（2026-11-03，`--patch Cheat.dll@0x87eeb=9090`）；该内置补丁已于 2026-12-02 移除（payload 换版后偏移失效，见 README「已知补丁」）
 - 无效路线（已归档 attic/）：winhttp/version 代理劫持（11008 / 被终止）、manual map（0x80000004）、PEB 摘链（进大厅被终止）
+- 2026-12-02：移除过时的内置补丁 `Cheat.dll@0x87eeb=9090`；`--no-patch` 参数随之删除；新增文档化的 `--patch GameAssembly.dll@0x1789A170=B001C3`（拍卖大亨显示层，可选、未默认启用）
 
 ## 关键事实
 
@@ -74,7 +75,7 @@ tools\lint.bat                                                  # [ok] lint clea
 - 根因：payload 用**硬编码偏移**调用游戏函数（`add rax,0x1E2503F0` / `0x1C8B1820` / `0x1FC81440` / `0x1F833D60`），偏移表与游戏版本强耦合。
   明文参考实现（pipsi 0.6.4）同样的写法里 `0x1C8B1820`、`0x1FC81440` 存在，但 `0x1F833D60`、`0x1E2503F0` 不存在 —— 证实偏移随版本变化。
 - payload 加壳不可静态修：`.text/.rdata/.data/.pdata/.detourc` 的 rawSize 全为 0，真实数据在 `.HSp`（14,425,088 B，熵 7.72，自定义壳）。
-- 修复：注入后用 `--patch` 把 `0x87eeb` 的 `ff d0`（call rax）改成 `90 90`，只跳过这一次错位调用。实测进大厅稳定。
+- 修复：注入后用 `--patch` 把 `0x87eeb` 的 `ff d0`（call rax）改成 `90 90`，只跳过这一次错位调用。实测进大厅稳定。（2026-12-02：该内置默认已移除）
 - 取证能力：`--snapshot` 注入后立即抓 payload 运行时映像（376 块 / 24 MB 全成功），用于离线反汇编。
 
 ## 仍未闭合
